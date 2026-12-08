@@ -4,11 +4,7 @@ A Windows 7-style Task Manager for Windows 10/11, written in Rust on raw Win32 (
 
 Tabs: Applications, Processes, Services, Performance, Networking and Users. It also has an optional dark mode (Options > Dark Mode) and single-instance activation.
 
-<p>
-  <img src="docs/applications-light.png" width="32%" alt="Applications tab, light mode">
-  <img src="docs/applications-dark.png" width="32%" alt="Applications tab, dark mode">
-  <img src="docs/processes-dark.png" width="32%" alt="Processes tab with highlighting, dark mode">
-</p>
+<img src="docs/applications-dark.png" alt="Applications tab, dark mode">
 
 ## Process Explorer-style extras
 
