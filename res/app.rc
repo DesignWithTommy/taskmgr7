@@ -1,0 +1,67 @@
+// No windows.h: styles are spelled out so rc.exe needs no SDK include path.
+#define WS_POPUP        0x80000000L
+#define WS_CAPTION      0x00C00000L
+#define WS_SYSMENU      0x00080000L
+#define WS_VSCROLL      0x00200000L
+#define DS_MODALFRAME   0x0080L
+#define DS_SHELLFONT    0x0048L
+#define DS_CENTER       0x0800L
+#define ES_MULTILINE    0x0004L
+#define ES_AUTOVSCROLL  0x0040L
+#define ES_AUTOHSCROLL  0x0080L
+#define ES_WANTRETURN   0x1000L
+#define IDOK            1
+#define IDCANCEL        2
+
+1 24 "app.manifest"
+
+101 DIALOGEX 0, 0, 200, 380
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Select Process Page Columns"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Select the columns that will appear on the Process page of the Task Manager.", -1, 7, 7, 186, 18
+    AUTOCHECKBOX "PID (Process Identifier)", 1000, 14, 30, 170, 10
+    AUTOCHECKBOX "User Name", 1001, 14, 41, 170, 10
+    AUTOCHECKBOX "Session ID", 1002, 14, 52, 170, 10
+    AUTOCHECKBOX "CPU Usage", 1003, 14, 63, 170, 10
+    AUTOCHECKBOX "CPU Time", 1004, 14, 74, 170, 10
+    AUTOCHECKBOX "Memory - Working Set", 1005, 14, 85, 170, 10
+    AUTOCHECKBOX "Memory - Peak Working Set", 1006, 14, 96, 170, 10
+    AUTOCHECKBOX "Memory - Working Set Delta", 1007, 14, 107, 170, 10
+    AUTOCHECKBOX "Memory - Private Working Set", 1008, 14, 118, 170, 10
+    AUTOCHECKBOX "Memory - Commit Size", 1009, 14, 129, 170, 10
+    AUTOCHECKBOX "Memory - Paged Pool", 1010, 14, 140, 170, 10
+    AUTOCHECKBOX "Memory - Non-paged Pool", 1011, 14, 151, 170, 10
+    AUTOCHECKBOX "Page Faults", 1012, 14, 162, 170, 10
+    AUTOCHECKBOX "Page Fault Delta", 1013, 14, 173, 170, 10
+    AUTOCHECKBOX "Base Priority", 1014, 14, 184, 170, 10
+    AUTOCHECKBOX "Handles", 1015, 14, 195, 170, 10
+    AUTOCHECKBOX "Threads", 1016, 14, 206, 170, 10
+    AUTOCHECKBOX "USER Objects", 1017, 14, 217, 170, 10
+    AUTOCHECKBOX "GDI Objects", 1018, 14, 228, 170, 10
+    AUTOCHECKBOX "I/O Reads", 1019, 14, 239, 170, 10
+    AUTOCHECKBOX "I/O Writes", 1020, 14, 250, 170, 10
+    AUTOCHECKBOX "I/O Other", 1021, 14, 261, 170, 10
+    AUTOCHECKBOX "I/O Read Bytes", 1022, 14, 272, 170, 10
+    AUTOCHECKBOX "I/O Write Bytes", 1023, 14, 283, 170, 10
+    AUTOCHECKBOX "I/O Other Bytes", 1024, 14, 294, 170, 10
+    AUTOCHECKBOX "Image Path Name", 1025, 14, 305, 170, 10
+    AUTOCHECKBOX "Command Line", 1026, 14, 316, 170, 10
+    AUTOCHECKBOX "Description", 1027, 14, 327, 170, 10
+    DEFPUSHBUTTON "OK", IDOK, 89, 356, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 143, 356, 50, 14
+END
+
+102 DIALOGEX 0, 0, 260, 150
+STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "Send Message"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    LTEXT "Message title:", -1, 7, 7, 120, 8
+    EDITTEXT 1001, 7, 18, 246, 14, ES_AUTOHSCROLL
+    LTEXT "Message:", -1, 7, 38, 120, 8
+    EDITTEXT 1002, 7, 49, 246, 70, ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL
+    DEFPUSHBUTTON "OK", IDOK, 149, 128, 50, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 203, 128, 50, 14
+END
