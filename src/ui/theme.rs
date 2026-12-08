@@ -142,7 +142,7 @@ pub unsafe fn style_list(lv: HWND) {
     let hdr = send(lv, LVM_GETHEADER, 0, 0) as HWND;
     allow_dark(hdr, DARK);
     style(hdr, DARK.then_some("DarkMode_ItemsView"));
-    let (bk, fg) = if DARK { (D_PAGE, D_TEXT) } else { (CLR_DEFAULT as u32, GetSysColor(COLOR_WINDOWTEXT)) };
+    let (bk, fg) = if DARK { (D_PAGE, D_TEXT) } else { (GetSysColor(COLOR_WINDOW), GetSysColor(COLOR_WINDOWTEXT)) };
     send(lv, LVM_SETBKCOLOR, 0, bk as isize);
     send(lv, LVM_SETTEXTBKCOLOR, 0, bk as isize);
     send(lv, LVM_SETTEXTCOLOR, 0, fg as isize);
