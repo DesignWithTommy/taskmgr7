@@ -4,6 +4,10 @@ use std::ffi::c_void;
 extern "system" {
     pub fn NtQuerySystemInformation(class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
     pub fn NtQueryInformationProcess(h: *mut c_void, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    pub fn NtQueryInformationThread(h: *mut c_void, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
+    pub fn NtSuspendProcess(h: *mut c_void) -> i32;
+    pub fn NtResumeProcess(h: *mut c_void) -> i32;
+    pub fn NtQueryObject(h: *mut c_void, class: u32, info: *mut c_void, len: u32, ret: *mut u32) -> i32;
 }
 
 pub const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;

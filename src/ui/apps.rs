@@ -1,5 +1,5 @@
 //! Applications tab: top-level windows with Running / Not Responding.
-use super::listview::{Key, Row, VList};
+use super::listview::{Key, Row, VList, NO_COLOR};
 use super::*;
 use crate::{app, App};
 use std::collections::HashMap;
@@ -140,6 +140,7 @@ pub unsafe fn refresh(a: &mut App) {
             keys: vec![Key::S(t.to_lowercase()), Key::S(status.into())],
             cells: vec![t, status.into()],
             image: icon_index(x, h),
+            color: NO_COLOR,
         });
     }
     x.lv.update(rows);

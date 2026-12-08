@@ -1,5 +1,7 @@
 //! Processes tab with the Select Columns dialog.
-use super::listview::{Key, Row, VList};
+use super::listview::{Key, Row, VList, NO_COLOR};
+use crate::sys::handles::Resolver;
+use std::collections::HashSet;
 use super::*;
 use crate::sys::process::Proc;
 use crate::{app, App};
@@ -21,7 +23,7 @@ const fn c(header: &'static str, width: i32, right: bool) -> PCol {
 }
 
 /// Optional columns, in display order; index = checkbox id - 1000 in the dialog.
-pub const PCOLS: [PCol; 28] = [
+pub const PCOLS: [PCol; 29] = [
     c("PID", 40, true),
     c("User Name", 75, false),
     c("Session ID", 65, true),
@@ -30,7 +32,7 @@ pub const PCOLS: [PCol; 28] = [
     c("Working Set (Memory)", 125, true),
     c("Peak Working Set (Memory)", 150, true),
     c("Working Set Delta (Memory)", 150, true),
-    c("Memory (Private Working Set)", 160, true),
+    c("RAM", 70, true),
     c("Commit Size", 80, true),
     c("Paged Pool", 75, true),
     c("NP Pool", 60, true),
@@ -50,12 +52,18 @@ pub const PCOLS: [PCol; 28] = [
     c("Image Path Name", 200, false),
     c("Command Line", 250, false),
     c("Description", 160, false),
+    c("Verified Signer", 170, false),
 ];
 
 pub const DEFAULT_COLS: u64 = (1 << 1) | (1 << 3) | (1 << 8) | (1 << 27);
 
 pub struct ProcsUi {
     pub lv: VList,
+    pub lower: VList,
+    lower_kind: u8,
+    resolver: Option<Resolver>,
+    svc_pids: HashSet<u32>,
+    svc_tick: u32,
     pub b_all: HWND,
     pub b_end: HWND,
     pub cols: Vec<usize>,
@@ -63,13 +71,25 @@ pub struct ProcsUi {
 
 impl ProcsUi {
     pub fn new() -> Self {
-        ProcsUi { lv: VList::empty(), b_all: null_mut(), b_end: null_mut(), cols: Vec::new() }
+        ProcsUi {
+            lv: VList::empty(),
+            lower: VList::empty(),
+            lower_kind: 0,
+            resolver: None,
+            svc_pids: HashSet::new(),
+            svc_tick: 0,
+            b_all: null_mut(),
+            b_end: null_mut(),
+            cols: Vec::new(),
+        }
     }
 }
 
 pub unsafe fn create(a: &mut App) {
     let p = a.pages[TAB_PROCS];
     a.procs_ui.lv = VList::create(p, ID_LV_PROCS, true, true);
+    a.procs_ui.lower = VList::create(p, ID_LV_LOWER, true, true);
+    apply_lower(a);
     let text = "Show processes from all users";
     if a.is_admin {
         a.procs_ui.b_all = child("BUTTON", text, WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX as u32, 0, p, ID_BTN_ALLUSERS);
@@ -94,6 +114,85 @@ pub unsafe fn apply_columns(a: &mut App) {
 pub unsafe fn layout(a: &App, cx: i32, cy: i32) {
     let x = &a.procs_ui;
     list_layout(x.lv.hwnd, &[(x.b_all, 200)], &[(x.b_end, 85)], cx, cy);
+    if a.set.lower != 0 {
+        // Split the list area: processes on top, handles/DLLs below.
+        let (m, gap) = (s(7), s(6));
+        let lh = cy - 2 * m - gap - s(23);
+        let top = lh * 6 / 10;
+        place(x.lv.hwnd, m, m, cx - 2 * m, top);
+        place(x.lower.hwnd, m, m + top + s(4), cx - 2 * m, lh - top - s(4));
+    }
+}
+
+/// Show/hide the lower pane and set its columns for the current view.
+pub unsafe fn apply_lower(a: &mut App) {
+    let x = &mut a.procs_ui;
+    let kind = a.set.lower;
+    ShowWindow(x.lower.hwnd, if kind != 0 { SW_SHOWNA } else { SW_HIDE });
+    if kind != 0 && kind != x.lower_kind {
+        if kind == 1 {
+            x.lower.set_columns(&[("Type", 85, false), ("Name", 330, false), ("Handle", 70, true), ("Access", 85, true)]);
+        } else {
+            x.lower.set_columns(&[("Name", 120, false), ("Description", 180, false), ("Base", 115, true), ("Size", 75, true), ("Path", 320, false)]);
+        }
+        x.lower.sort_col = None;
+    }
+    x.lower_kind = kind;
+}
+
+// Row highlight colors (light, dark).
+const C_OWN: (u32, u32) = (rgb(208, 224, 255), rgb(28, 48, 88));
+const C_SVC: (u32, u32) = (rgb(255, 208, 224), rgb(88, 36, 56));
+const C_NET: (u32, u32) = (rgb(255, 255, 160), rgb(78, 78, 20));
+const C_SUSP: (u32, u32) = (rgb(192, 192, 192), rgb(72, 72, 72));
+const C_NEW: (u32, u32) = (rgb(128, 255, 128), rgb(20, 100, 20));
+const C_DIE: (u32, u32) = (rgb(255, 128, 128), rgb(120, 28, 28));
+
+fn color_of(p: &Proc, svc: &HashSet<u32>, me: &str) -> u32 {
+    let c = if p.dying {
+        C_DIE
+    } else if p.is_new {
+        C_NEW
+    } else if p.suspended {
+        C_SUSP
+    } else if p.dotnet {
+        C_NET
+    } else if svc.contains(&p.pid) {
+        C_SVC
+    } else if !p.full_user.is_empty() && p.full_user == me {
+        C_OWN
+    } else {
+        return NO_COLOR;
+    };
+    if super::theme::dark() { c.1 } else { c.0 }
+}
+
+/// Depth-first order by parent, children in creation order.
+fn tree_order<'a>(list: &[&'a Proc]) -> Vec<(&'a Proc, usize)> {
+    let mut by_create: Vec<&'a Proc> = list.to_vec();
+    by_create.sort_by_key(|p| (p.create, p.pid));
+    let parent_of = |p: &Proc| -> Option<usize> {
+        if p.pid == p.ppid || p.pid <= 4 {
+            return None;
+        }
+        by_create.iter().position(|q| q.pid == p.ppid && q.create <= p.create && !q.dying)
+    };
+    let parents: Vec<Option<usize>> = by_create.iter().map(|p| parent_of(p)).collect();
+    let mut out = Vec::with_capacity(by_create.len());
+    fn walk<'a>(i: usize, d: usize, all: &[&'a Proc], parents: &[Option<usize>], out: &mut Vec<(&'a Proc, usize)>) {
+        out.push((all[i], d));
+        for (j, p) in parents.iter().enumerate() {
+            if *p == Some(i) && j != i {
+                walk(j, d + 1, all, parents, out);
+            }
+        }
+    }
+    for i in 0..by_create.len() {
+        if parents[i].is_none() {
+            walk(i, 0, &by_create, &parents, &mut out);
+        }
+    }
+    out
 }
 
 fn hms(t100ns: i64) -> String {
@@ -148,7 +247,8 @@ fn cell(p: &Proc, i: usize, full: bool) -> (String, Key) {
         19..=24 => n(p.io[i - 19].max(0) as u64),
         25 => t(&p.path),
         26 => t(&p.cmdline),
-        _ => t(&p.desc),
+        27 => t(&p.desc),
+        _ => t(&crate::sys::verify::status(&p.path).unwrap_or_default()),
     }
 }
 
@@ -159,19 +259,82 @@ pub unsafe fn visible(a: &App) -> Vec<&Proc> {
 
 pub unsafe fn refresh(a: &mut App) {
     let full = a.set.full_name != 0;
-    let mut rows = Vec::new();
-    for p in visible(a) {
-        let name = if p.wow64 { format!("{} *32", p.name) } else { p.name.clone() };
-        let mut cells = vec![name.clone()];
-        let mut keys = vec![Key::S(name.to_lowercase())];
+    let highlight = a.set.flags & crate::settings::F_HIGHLIGHT != 0;
+    if highlight {
+        if a.procs_ui.svc_tick % 5 == 0 {
+            a.svcs.sample();
+            a.procs_ui.svc_pids = a.svcs.list.iter().filter(|s| s.pid != 0).map(|s| s.pid).collect();
+        }
+        a.procs_ui.svc_tick += 1;
+    }
+    let all = a.is_admin && a.set.all_users != 0;
+    let me = a.procs.me_full.clone();
+    let mut shown: Vec<&Proc> = visible(a);
+    if highlight {
+        shown.extend(a.procs.dying.iter().filter(|p| all || (!p.full_user.is_empty() && p.full_user == me)));
+    }
+    let tree = a.set.tree != 0 && a.procs_ui.lv.sort_col.is_none();
+    let ordered: Vec<(&Proc, usize)> = if tree { tree_order(&shown) } else { shown.iter().map(|p| (*p, 0)).collect() };
+    let mut rows = Vec::with_capacity(ordered.len());
+    for (p, depth) in ordered {
+        let base = if p.wow64 { format!("{} *32", p.name) } else { p.name.clone() };
+        let name = if tree { format!("{}{}", "   ".repeat(depth), base) } else { base.clone() };
+        let mut cells = vec![name];
+        let mut keys = vec![Key::S(base.to_lowercase())];
         for &i in &a.procs_ui.cols {
             let (s, k) = cell(p, i, full);
             cells.push(s);
             keys.push(k);
         }
-        rows.push(Row { id: ((p.pid as u64) << 32) ^ (p.create as u64 & 0xFFFF_FFFF), cells, keys, image: 0 });
+        let color = if highlight { color_of(p, &a.procs_ui.svc_pids, &me) } else { NO_COLOR };
+        rows.push(Row { id: ((p.pid as u64) << 32) ^ (p.create as u64 & 0xFFFF_FFFF), cells, keys, image: 0, color });
     }
     a.procs_ui.lv.update(rows);
+    refresh_lower(a);
+}
+
+/// Handles or DLLs of the selected process.
+pub unsafe fn refresh_lower(a: &mut App) {
+    if a.set.lower == 0 {
+        return;
+    }
+    let Some(p) = selected(a) else {
+        a.procs_ui.lower.update(Vec::new());
+        return;
+    };
+    let mut rows = Vec::new();
+    let t = |s: String| Key::S(s.to_lowercase());
+    if a.set.lower == 1 {
+        let snap = crate::sys::handles::process_handles(p.pid);
+        let r = a.procs_ui.resolver.get_or_insert_with(Resolver::new);
+        let live: HashSet<u32> = a.procs.list.iter().map(|q| q.pid).collect();
+        r.prune(|pid| live.contains(&pid));
+        let name_of = |pid: u32| a.procs.list.iter().find(|q| q.pid == pid).map(|q| q.name.clone()).unwrap_or_else(|| "<Non-existent Process>".into());
+        for h in r.handles(p.pid, &snap) {
+            let n = &h.named;
+            let name = if n.ref_tid != 0 {
+                format!("{}({}): {}", name_of(n.ref_pid), n.ref_pid, n.ref_tid)
+            } else if n.ref_pid != 0 {
+                format!("{}({})", name_of(n.ref_pid), n.ref_pid)
+            } else {
+                n.name.clone()
+            };
+            if name.is_empty() {
+                continue; // unnamed handles are hidden, as in most handle viewers
+            }
+            let cells = vec![h.type_name.clone(), name, format!("0x{:X}", h.value), format!("0x{:08X}", h.access)];
+            let keys = vec![t(h.type_name.clone()), t(cells[1].clone()), Key::N(h.value as f64), Key::N(h.access as f64)];
+            rows.push(Row { id: h.value as u64, cells, keys, image: 0, color: NO_COLOR });
+        }
+    } else {
+        for m in crate::sys::modules::list(p.pid) {
+            let desc = a.procs.desc_of(&m.path);
+            let cells = vec![m.name.clone(), desc.clone(), format!("0x{:X}", m.base), crate::win::kb(m.size as u64), m.path.clone()];
+            let keys = vec![t(m.name), t(desc), Key::N(m.base as f64), Key::N(m.size as f64), t(m.path)];
+            rows.push(Row { id: m.base as u64, cells, keys, image: 0, color: NO_COLOR });
+        }
+    }
+    a.procs_ui.lower.update(rows);
 }
 
 /// pid of a row id.
@@ -302,12 +465,19 @@ pub unsafe fn context_menu(a: &App, x: i32, y: i32) {
         }
     }
     AppendMenuW(m, MF_POPUP, pri as usize, crate::win::w("Set &Priority").as_ptr());
+    if p.suspended {
+        add(m, CM_RESUME, "Res&ume");
+    } else {
+        add(m, CM_SUSPEND, "&Suspend");
+    }
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    add(m, CM_PROPS, "P&roperties");
+    add(m, CM_PROPS, "P&roperties...");
+    add(m, CM_FILEPROPS, "&File Properties");
     add(m, CM_GOTOSVC, "&Go to Service(s)");
+    SetMenuDefaultItem(m, CM_PROPS as u32, 0);
     if p.path.is_empty() {
         EnableMenuItem(m, CM_OPENLOC as u32, MF_GRAYED);
-        EnableMenuItem(m, CM_PROPS as u32, MF_GRAYED);
+        EnableMenuItem(m, CM_FILEPROPS as u32, MF_GRAYED);
     }
     TrackPopupMenuEx(m, TPM_RIGHTBUTTON, x, y, a.hwnd, null());
     DestroyMenu(m);
@@ -320,7 +490,26 @@ pub unsafe fn open_location(a: &App) {
     }
 }
 
-pub unsafe fn properties(a: &App) {
+pub unsafe fn suspend(a: &App, on: bool) {
+    let Some(p) = selected(a) else { return };
+    let h = OpenProcess(PROCESS_SUSPEND_RESUME, 0, p.pid);
+    let st = if h.is_null() {
+        -1
+    } else if on {
+        crate::sys::nt::NtSuspendProcess(h)
+    } else {
+        crate::sys::nt::NtResumeProcess(h)
+    };
+    let e = GetLastError();
+    if !h.is_null() {
+        CloseHandle(h);
+    }
+    if st < 0 {
+        crate::win::msgbox(a.hwnd, &format!("The operation could not be completed.\n\n{}", crate::win::error_text(e)), "Unable to Suspend or Resume", MB_ICONWARNING | MB_OK);
+    }
+}
+
+pub unsafe fn file_properties(a: &App) {
     if let Some(p) = selected(a) {
         let verb = crate::win::w("properties");
         let file = crate::win::w(&p.path);

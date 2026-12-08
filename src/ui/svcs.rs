@@ -1,5 +1,5 @@
 //! Services tab.
-use super::listview::{Key, Row, VList};
+use super::listview::{Key, Row, VList, NO_COLOR};
 use super::*;
 use crate::App;
 use std::ptr::{null, null_mut};
@@ -53,6 +53,7 @@ pub unsafe fn refresh(a: &mut App) {
                 Key::S(s.group.to_lowercase()),
             ],
             image: 0,
+            color: NO_COLOR,
         })
         .collect();
     a.svcs_ui.lv.update(rows);

@@ -21,6 +21,9 @@ pub const GK_CPU_HIST: isize = 2;
 pub const GK_MEM_METER: isize = 3;
 pub const GK_MEM_HIST: isize = 4;
 pub const GK_NET: isize = 5;
+pub const GK_DISK: isize = 6;
+pub const GK_NETIO: isize = 7;
+pub const GK_GPU: isize = 8;
 
 pub const GRID: u32 = rgb(0, 128, 64);
 pub const GREEN: u32 = rgb(0, 255, 0);
@@ -187,5 +190,16 @@ pub unsafe fn cpu_multi(hdc: HDC, cx: i32, cy: i32, offset: i32, hists: &[Hist],
             series.push((&k[i as usize], RED));
         }
         history(hdc, x, y, gw, gh, offset, &series, 100.0);
+    }
+}
+
+/// Auto-scaled history of byte rates with a caption, for the I/O graphs.
+pub unsafe fn rates(hdc: HDC, cx: i32, cy: i32, offset: i32, series: &[(&Hist, u32)], captions: &[String]) {
+    let n = (cx / s(2).max(1)) as usize + 1;
+    let peak = series.iter().flat_map(|(h, _)| h.iter().take(n)).cloned().fold(0.0f32, f32::max);
+    history(hdc, 0, 0, cx, cy, offset, series, (peak * 1.1).max(64.0 * 1024.0));
+    for (i, (c, (_, color))) in captions.iter().zip(series).enumerate() {
+        let top = s(2) + i as i32 * s(13);
+        text(hdc, c, RECT { left: s(3), top, right: cx, bottom: top + s(14) }, *color, DT_LEFT | DT_TOP);
     }
 }

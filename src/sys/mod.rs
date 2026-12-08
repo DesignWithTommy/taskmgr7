@@ -1,11 +1,16 @@
 //! Data layer: documented Win32 / NT APIs only.
 pub mod cpu;
+pub mod handles;
+pub mod io;
 pub mod memory;
+pub mod modules;
 pub mod net;
 pub mod nt;
 pub mod process;
+pub mod procinfo;
 pub mod services;
 pub mod sessions;
+pub mod verify;
 
 use crate::win::w;
 use std::ptr::{null, null_mut};

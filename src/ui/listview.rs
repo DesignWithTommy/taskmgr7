@@ -24,7 +24,11 @@ pub struct Row {
     pub cells: Vec<String>,
     pub keys: Vec<Key>,
     pub image: i32,
+    /// Row background (COLORREF), or NO_COLOR.
+    pub color: u32,
 }
+
+pub const NO_COLOR: u32 = u32::MAX;
 
 pub struct VList {
     pub hwnd: HWND,
@@ -161,6 +165,9 @@ impl VList {
                 if a.image != b.image {
                     dirty |= 1;
                 }
+                if a.color != b.color {
+                    dirty = u64::MAX >> (64 - b.cells.len().clamp(1, 64));
+                }
                 if dirty == 0 {
                     continue;
                 }
@@ -212,6 +219,23 @@ impl VList {
         let old = self.rows.clone();
         self.sort();
         self.full_refresh(old);
+    }
+
+    /// NM_CUSTOMDRAW from the list: paint the row's background color.
+    pub unsafe fn custom_draw(&self, lp: isize) -> isize {
+        let cd = &mut *(lp as *mut NMLVCUSTOMDRAW);
+        match cd.nmcd.dwDrawStage {
+            CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW as isize,
+            CDDS_ITEMPREPAINT => {
+                if let Some(r) = self.rows.get(cd.nmcd.dwItemSpec) {
+                    if r.color != NO_COLOR {
+                        cd.clrTextBk = r.color;
+                    }
+                }
+                CDRF_DODEFAULT as isize
+            }
+            _ => CDRF_DODEFAULT as isize,
+        }
     }
 
     pub unsafe fn dispinfo(&self, di: *mut NMLVDISPINFOW) {

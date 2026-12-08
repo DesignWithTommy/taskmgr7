@@ -1,6 +1,6 @@
 //! Networking tab: one history graph per adapter above the adapter list.
 use super::graph::{self, *};
-use super::listview::{Key, Row, VList};
+use super::listview::{Key, Row, VList, NO_COLOR};
 use super::*;
 use crate::sys::net::{speed_text, util_text};
 use crate::App;
@@ -43,6 +43,7 @@ pub unsafe fn refresh(a: &mut App) {
             cells: vec![n.name.clone(), util_text(n.util), speed_text(n.speed), if n.up { "Connected" } else { "Disconnected" }.into()],
             keys: vec![Key::S(n.name.to_lowercase()), Key::N(n.util as f64), Key::N(n.speed as f64), Key::S(n.up.to_string())],
             image: 0,
+            color: NO_COLOR,
         })
         .collect();
     a.net_ui.lv.update(rows);

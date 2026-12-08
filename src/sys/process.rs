@@ -48,6 +48,35 @@ struct Spi {
     io: [i64; 6],
 }
 
+/// SYSTEM_THREAD_INFORMATION, x64 layout; an array of these follows each Spi.
+#[repr(C)]
+struct Sti {
+    kernel: i64,
+    user: i64,
+    create: i64,
+    wait_time: u32,
+    start: usize,
+    pid: usize,
+    tid: usize,
+    prio: i32,
+    base_prio: i32,
+    switches: u32,
+    state: u32,
+    wait_reason: u32,
+}
+
+#[derive(Clone, Default)]
+pub struct Thr {
+    pub tid: u32,
+    pub time: i64,
+    pub create: i64,
+    pub prio: i32,
+    pub base_prio: i32,
+    pub switches: u32,
+    pub state: u32,
+    pub wait_reason: u32,
+}
+
 #[derive(Clone, Default)]
 pub struct Proc {
     pub pid: u32,
@@ -78,6 +107,12 @@ pub struct Proc {
     pub cmdline: String,
     pub desc: String,
     pub wow64: bool,
+    pub suspended: bool,
+    pub dotnet: bool,
+    /// First seen in this sample (not on the first sample).
+    pub is_new: bool,
+    /// Gone since the previous sample; kept one tick for highlighting.
+    pub dying: bool,
 }
 
 struct Info {
@@ -87,6 +122,8 @@ struct Info {
     cmdline: String,
     desc: String,
     wow64: bool,
+    dotnet: bool,
+    net_checks: u8,
     handle: HANDLE,
     prev_time: i64,
     prev_ws: u64,
@@ -98,12 +135,35 @@ pub struct Procs {
     cache: HashMap<(u32, i64), Info>,
     descs: HashMap<String, String>,
     pub me_full: String,
+    sampled: bool,
+    /// Processes that exited since the previous sample.
+    pub dying: Vec<Proc>,
+    /// Threads of each pid in `watch` (open properties windows).
+    pub watch: Vec<u32>,
+    pub threads: HashMap<u32, Vec<Thr>>,
 }
 
 impl Procs {
     pub fn new() -> Self {
         let me_full = unsafe { token_user(GetCurrentProcess()).map(|(_, f)| f).unwrap_or_default() };
-        Procs { list: Vec::new(), cache: HashMap::new(), descs: HashMap::new(), me_full }
+        Procs {
+            list: Vec::new(),
+            cache: HashMap::new(),
+            descs: HashMap::new(),
+            me_full,
+            sampled: false,
+            dying: Vec::new(),
+            watch: Vec::new(),
+            threads: HashMap::new(),
+        }
+    }
+
+    /// FileDescription of an image, cached by path.
+    pub fn desc_of(&mut self, path: &str) -> String {
+        if path.is_empty() {
+            return String::new();
+        }
+        self.descs.entry(path.to_string()).or_insert_with(|| unsafe { file_desc(path) }).clone()
     }
 
     pub fn sample(&mut self, delta_all: i64) {
@@ -116,11 +176,33 @@ impl Procs {
         let mut seen = HashSet::new();
         let mut list = Vec::with_capacity(self.list.len() + 16);
         let (cache, descs) = (&mut self.cache, &mut self.descs);
+        let first = !self.sampled;
+        self.threads.clear();
         loop {
             let e = unsafe { &*(base.add(off) as *const Spi) };
             let pid = e.pid as u32;
             let key = (pid, e.create);
+            let is_new = !first && !cache.contains_key(&key);
             seen.insert(key);
+            let thr = unsafe { std::slice::from_raw_parts(base.add(off + std::mem::size_of::<Spi>()) as *const Sti, e.threads as usize) };
+            // Suspended: every thread is waiting with reason Suspended (5).
+            let suspended = pid > 4 && !thr.is_empty() && thr.iter().all(|t| t.state == 5 && t.wait_reason == 5);
+            if self.watch.contains(&pid) {
+                let v = thr
+                    .iter()
+                    .map(|t| Thr {
+                        tid: t.tid as u32,
+                        time: t.kernel + t.user,
+                        create: t.create,
+                        prio: t.prio,
+                        base_prio: t.base_prio,
+                        switches: t.switches,
+                        state: t.state,
+                        wait_reason: t.wait_reason,
+                    })
+                    .collect();
+                self.threads.insert(pid, v);
+            }
             let name = if pid == 0 {
                 "System Idle Process".to_string()
             } else if e.name.buf.is_null() {
@@ -130,6 +212,11 @@ impl Procs {
             };
             let time = if pid == 0 { e.kernel } else { e.user + e.kernel };
             let info = cache.entry(key).or_insert_with(|| unsafe { Info::load(pid, descs) });
+            // A new process may load its runtime a moment after it starts.
+            if is_new && !info.dotnet && info.net_checks < 3 {
+                info.net_checks += 1;
+                info.dotnet = unsafe { super::modules::is_dotnet(pid) };
+            }
             let d = if info.prev_time < 0 { 0 } else { (time - info.prev_time).max(0) };
             let ws = e.ws as u64;
             let p = Proc {
@@ -161,6 +248,10 @@ impl Procs {
                 cmdline: info.cmdline.clone(),
                 desc: info.desc.clone(),
                 wow64: info.wow64,
+                suspended,
+                dotnet: info.dotnet,
+                is_new,
+                dying: false,
             };
             info.prev_time = time;
             info.prev_ws = ws;
@@ -178,7 +269,14 @@ impl Procs {
             }
             keep
         });
+        self.dying = self
+            .list
+            .iter()
+            .filter(|p| !seen.contains(&(p.pid, p.create)))
+            .map(|p| Proc { dying: true, is_new: false, cpu: 0.0, ..p.clone() })
+            .collect();
         self.list = list;
+        self.sampled = true;
     }
 }
 
@@ -191,6 +289,8 @@ impl Info {
             cmdline: String::new(),
             desc: String::new(),
             wow64: false,
+            dotnet: false,
+            net_checks: 0,
             handle: null_mut(),
             prev_time: -1,
             prev_ws: 0,
@@ -221,6 +321,7 @@ impl Info {
             i.full_user = f;
         }
         i.cmdline = cmdline(h);
+        i.dotnet = super::modules::is_dotnet(pid);
         if !i.path.is_empty() {
             i.desc = descs.entry(i.path.clone()).or_insert_with(|| file_desc(&i.path)).clone();
         }
@@ -273,6 +374,11 @@ unsafe fn cmdline(h: HANDLE) -> String {
 }
 
 unsafe fn file_desc(path: &str) -> String {
+    version_value(path, "FileDescription")
+}
+
+/// A StringFileInfo value (FileDescription, CompanyName, FileVersion...).
+pub unsafe fn version_value(path: &str, name: &str) -> String {
     let wp = w(path);
     let mut dummy = 0;
     let size = GetFileVersionInfoSizeW(wp.as_ptr(), &mut dummy);
@@ -292,7 +398,7 @@ unsafe fn file_desc(path: &str) -> String {
     }
     langs.extend([0x0409_04B0, 0x0409_04E4, 0x0409_0000]);
     for l in langs {
-        let key = w(&format!("\\StringFileInfo\\{:08X}\\FileDescription", l));
+        let key = w(&format!("\\StringFileInfo\\{:08X}\\{}", l, name));
         if VerQueryValueW(data.as_ptr() as _, key.as_ptr(), &mut p, &mut len) != 0 && len > 0 {
             return from_ptr(p as *const u16).trim().to_string();
         }

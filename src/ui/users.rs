@@ -1,5 +1,5 @@
 //! Users tab: logged-on sessions.
-use super::listview::{Key, Row, VList};
+use super::listview::{Key, Row, VList, NO_COLOR};
 use super::*;
 use crate::sys::sessions;
 use crate::{app, App};
@@ -46,6 +46,7 @@ pub unsafe fn refresh(a: &mut App) {
                 keys: vec![Key::S(user.to_lowercase()), Key::N(s.id as f64), Key::S(s.status.into()), Key::S(s.client.to_lowercase()), Key::S(s.station.to_lowercase())],
                 cells: vec![user, s.id.to_string(), s.status.into(), s.client, s.station],
                 image: 0,
+                color: NO_COLOR,
             }
         })
         .collect();

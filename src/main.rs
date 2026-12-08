@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 #![allow(clippy::missing_safety_doc)]
 
+mod mcp;
 mod settings;
 mod sys;
 mod ui;
@@ -48,6 +49,12 @@ pub struct App {
     pub total_hist: Hist,
     pub total_k_hist: Hist,
     pub mem_hist: Hist,
+    pub io: sys::io::Io,
+    pub disk_r: Hist,
+    pub disk_w: Hist,
+    pub net_r: Hist,
+    pub net_s: Hist,
+    pub gpu_hist: Hist,
     pub offset: i32,
     pub set: settings::Settings,
     pub is_admin: bool,
@@ -64,6 +71,10 @@ pub fn app() -> &'static mut App {
 fn main() {
     unsafe {
         let args: Vec<String> = std::env::args().collect();
+        if args.iter().any(|a| a == "--mcp") {
+            mcp::run();
+            return;
+        }
         let restart = args.iter().any(|a| a == "/restart");
         if !restart && activate_existing() {
             return;
@@ -107,6 +118,12 @@ fn main() {
             total_hist: Hist::new(),
             total_k_hist: Hist::new(),
             mem_hist: Hist::new(),
+            io: sys::io::Io::new(),
+            disk_r: Hist::new(),
+            disk_w: Hist::new(),
+            net_r: Hist::new(),
+            net_s: Hist::new(),
+            gpu_hist: Hist::new(),
             offset: 0,
             set,
             is_admin,
@@ -212,6 +229,7 @@ unsafe fn register_classes() {
     reg(MAIN_CLASS, main_proc, (COLOR_BTNFACE as isize + 1) as HBRUSH);
     reg("TM7Page", page_proc, (COLOR_WINDOW as isize + 1) as HBRUSH);
     graph::register();
+    props::register();
 }
 
 unsafe fn init(hwnd: HWND) {
@@ -263,7 +281,7 @@ unsafe fn init(hwnd: HWND) {
 unsafe fn apply_theme() {
     let a = app();
     theme::title_bar(a.hwnd);
-    for lv in [a.apps.lv.hwnd, a.procs_ui.lv.hwnd, a.svcs_ui.lv.hwnd, a.net_ui.lv.hwnd, a.users_ui.lv.hwnd] {
+    for lv in [a.apps.lv.hwnd, a.procs_ui.lv.hwnd, a.procs_ui.lower.hwnd, a.svcs_ui.lv.hwnd, a.net_ui.lv.hwnd, a.users_ui.lv.hwnd] {
         theme::style_list(lv);
     }
     let buttons = [
@@ -359,6 +377,14 @@ unsafe fn sample() {
     push(&mut a.total_hist, a.cpu.total);
     push(&mut a.total_k_hist, a.cpu.total_kernel);
     push(&mut a.mem_hist, a.mem.pct);
+    if a.set.flags & settings::F_IOGRAPHS != 0 {
+        a.io.sample();
+    }
+    push(&mut a.disk_r, a.io.disk_read as f32);
+    push(&mut a.disk_w, a.io.disk_write as f32);
+    push(&mut a.net_r, a.io.net_recv as f32);
+    push(&mut a.net_s, a.io.net_sent as f32);
+    push(&mut a.gpu_hist, a.io.gpu);
     a.offset = (a.offset + s(2).max(1)) % 100_000;
 }
 
@@ -375,6 +401,7 @@ unsafe fn tick() {
         send(a.status, SB_SETTEXTW, i, w(t).as_ptr() as isize);
     }
     update_tray();
+    props::refresh_all();
 }
 
 unsafe fn set_timer() {
@@ -462,6 +489,7 @@ unsafe fn rebuild_menu() {
 
     let file = CreatePopupMenu();
     add_item(file, IDM_NEWTASK, "&New Task (Run...)", false);
+    add_item(file, IDM_FIND, "&Find Handle or DLL...", false);
     AppendMenuW(file, MF_SEPARATOR, 0, null());
     add_item(file, IDM_EXIT, "E&xit Task Manager", false);
     add_popup(bar, file, "&File");
@@ -474,6 +502,7 @@ unsafe fn rebuild_menu() {
         add_item(opt, IDM_FULLNAME, "Show &Full Account Name", st.full_name != 0);
     }
     AppendMenuW(opt, MF_SEPARATOR, 0, null());
+    add_item(opt, IDM_HIGHLIGHT, "Highlight &Processes", st.flags & settings::F_HIGHLIGHT != 0);
     add_item(opt, IDM_DARK, "&Dark Mode", st.dark != 0);
     add_popup(bar, opt, "&Options");
 
@@ -496,6 +525,14 @@ unsafe fn rebuild_menu() {
         TAB_PROCS => {
             AppendMenuW(view, MF_SEPARATOR, 0, null());
             add_item(view, IDM_SELCOLS, "&Select Columns...", false);
+            add_item(view, IDM_TREE, "Show Process &Tree", st.tree != 0);
+            add_item(view, IDM_LOWER, "Show &Lower Pane", st.lower != 0);
+            let lp = CreatePopupMenu();
+            add_item(lp, IDM_LOWER_HANDLES, "&Handles", false);
+            add_item(lp, IDM_LOWER_DLLS, "&DLLs", false);
+            let pick = if st.lower == 2 { IDM_LOWER_DLLS } else { IDM_LOWER_HANDLES };
+            CheckMenuRadioItem(lp, IDM_LOWER_HANDLES as u32, IDM_LOWER_DLLS as u32, pick as u32, MF_BYCOMMAND);
+            add_popup(view, lp, "Lower Pane &View");
         }
         TAB_PERF => {
             AppendMenuW(view, MF_SEPARATOR, 0, null());
@@ -505,6 +542,7 @@ unsafe fn rebuild_menu() {
             CheckMenuRadioItem(cpu, IDM_CPU_ONE as u32, IDM_CPU_PER as u32, if st.cpu_per != 0 { IDM_CPU_PER } else { IDM_CPU_ONE } as u32, MF_BYCOMMAND);
             add_popup(view, cpu, "&CPU History");
             add_item(view, IDM_KERNEL, "&Show Kernel Times", st.kernel != 0);
+            add_item(view, IDM_IOGRAPHS, "Show &I/O and GPU Graphs", st.flags & settings::F_IOGRAPHS != 0);
         }
         TAB_NET => {
             AppendMenuW(view, MF_SEPARATOR, 0, null());
@@ -584,6 +622,43 @@ unsafe fn command(id: usize, code: u32) {
             rebuild_menu();
             apply_theme();
         }
+        IDM_HIGHLIGHT => {
+            a.set.flags ^= settings::F_HIGHLIGHT;
+            rebuild_menu();
+            refresh_page();
+        }
+        IDM_TREE => {
+            toggle(&mut a.set.tree);
+            if a.set.tree != 0 {
+                a.procs_ui.lv.sort_col = None;
+            }
+            procs::refresh(a);
+        }
+        IDM_LOWER | IDM_LOWER_HANDLES | IDM_LOWER_DLLS => {
+            a.set.lower = match id {
+                IDM_LOWER_HANDLES => 1,
+                IDM_LOWER_DLLS => 2,
+                _ if a.set.lower != 0 => 0,
+                _ => 1,
+            };
+            procs::apply_lower(a);
+            rebuild_menu();
+            layout();
+            procs::refresh_lower(a);
+        }
+        IDM_IOGRAPHS => {
+            a.set.flags ^= settings::F_IOGRAPHS;
+            rebuild_menu();
+            layout();
+            perf::refresh(a);
+        }
+        IDM_FIND => {
+            if let Some(pid) = find::run(a.hwnd) {
+                send(a.tab, TCM_SETCURSEL, TAB_PROCS, 0);
+                select_tab(TAB_PROCS);
+                procs::select_pid(a, pid);
+            }
+        }
         IDM_REFRESH => tick(),
         x if (IDM_SPEED..IDM_SPEED + 4).contains(&x) => {
             a.set.speed = (x - IDM_SPEED) as i32;
@@ -627,7 +702,14 @@ unsafe fn command(id: usize, code: u32) {
         ID_BTN_ENDPROC | CM_ENDPROC => procs::end_process(a, false),
         CM_ENDTREE => procs::end_process(a, true),
         CM_OPENLOC => procs::open_location(a),
-        CM_PROPS => procs::properties(a),
+        CM_PROPS => {
+            if let Some(p) = procs::selected(a) {
+                props::open(a.hwnd, &p);
+            }
+        }
+        CM_FILEPROPS => procs::file_properties(a),
+        CM_SUSPEND => procs::suspend(a, true),
+        CM_RESUME => procs::suspend(a, false),
         CM_GOTOSVC => {
             if let Some(p) = procs::selected(a) {
                 send(a.tab, TCM_SETCURSEL, TAB_SVCS, 0);
@@ -670,10 +752,30 @@ unsafe fn notify(nm: *const NMHDR, lp: LPARAM) -> LRESULT {
         }
         return 0;
     }
+    if from == a.procs_ui.lv.hwnd {
+        if code == NM_CUSTOMDRAW as u32 {
+            return a.procs_ui.lv.custom_draw(lp);
+        }
+        if code == LVN_ITEMCHANGED as u32 {
+            let nv = &*(lp as *const NMLISTVIEW);
+            if (nv.uNewState ^ nv.uOldState) & LVIS_SELECTED != 0 {
+                procs::refresh_lower(a);
+            }
+            return 0;
+        }
+        if code == NM_DBLCLK as u32 {
+            if let Some(p) = procs::selected(a) {
+                props::open(a.hwnd, &p);
+            }
+            return 0;
+        }
+    }
     let lv = if from == a.apps.lv.hwnd {
         &mut a.apps.lv
     } else if from == a.procs_ui.lv.hwnd {
         &mut a.procs_ui.lv
+    } else if from == a.procs_ui.lower.hwnd {
+        &mut a.procs_ui.lower
     } else if from == a.svcs_ui.lv.hwnd {
         &mut a.svcs_ui.lv
     } else if from == a.net_ui.lv.hwnd {
@@ -875,6 +977,26 @@ pub unsafe fn paint_graph(kind: isize, hdc: HDC, cx: i32, cy: i32) {
         }
         graph::GK_MEM_HIST => graph::history(hdc, 0, 0, cx, cy, a.offset, &[(&a.mem_hist, graph::MEMLINE)], 100.0),
         graph::GK_NET => net::paint(a, hdc, cx, cy),
+        graph::GK_DISK => graph::rates(
+            hdc,
+            cx,
+            cy,
+            a.offset,
+            &[(&a.disk_r, graph::GREEN), (&a.disk_w, graph::RED)],
+            &[format!("R {}", sys::io::rate(a.io.disk_read)), format!("W {}", sys::io::rate(a.io.disk_write))],
+        ),
+        graph::GK_NETIO => graph::rates(
+            hdc,
+            cx,
+            cy,
+            a.offset,
+            &[(&a.net_r, graph::GREEN), (&a.net_s, graph::YELLOW)],
+            &[format!("R {}", sys::io::rate(a.io.net_recv)), format!("S {}", sys::io::rate(a.io.net_sent))],
+        ),
+        graph::GK_GPU => {
+            graph::history(hdc, 0, 0, cx, cy, a.offset, &[(&a.gpu_hist, graph::GREEN)], 100.0);
+            graph::text(hdc, &format!("{} %", a.io.gpu.round() as i32), RECT { left: s(3), top: s(2), right: cx, bottom: s(16) }, graph::GREEN, DT_LEFT | DT_TOP);
+        }
         _ => {}
     }
 }

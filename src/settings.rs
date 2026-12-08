@@ -25,11 +25,16 @@ pub struct Settings {
     pub apps_view: u8, // 0 large, 1 small, 2 details
     pub all_users: u8,
     pub dark: u8,
-    pub _pad: [u8; 3],
+    pub tree: u8,
+    pub lower: u8, // 0 hidden, 1 handles, 2 DLLs
+    pub flags: u8, // F_HIGHLIGHT | F_IOGRAPHS
     pub proc_cols: u64,
 }
 
-const MAGIC: u32 = 0x374D_5402;
+const MAGIC: u32 = 0x374D_5403;
+const OLD_MAGIC: u32 = 0x374D_5402;
+pub const F_HIGHLIGHT: u8 = 1;
+pub const F_IOGRAPHS: u8 = 2;
 const KEY: &str = "Software\\taskmgr7";
 
 impl Default for Settings {
@@ -55,7 +60,9 @@ impl Default for Settings {
             apps_view: 2,
             all_users: 0,
             dark: 0,
-            _pad: [0; 3],
+            tree: 0,
+            lower: 0,
+            flags: F_HIGHLIGHT,
             proc_cols: crate::ui::procs::DEFAULT_COLS,
         }
     }
@@ -75,8 +82,15 @@ pub fn load() -> Settings {
             &mut cb,
         )
     };
-    if ok != 0 || cb != std::mem::size_of::<Settings>() as u32 || s.magic != MAGIC {
+    if ok != 0 || cb != std::mem::size_of::<Settings>() as u32 || (s.magic != MAGIC && s.magic != OLD_MAGIC) {
         return Settings::default();
+    }
+    if s.magic == OLD_MAGIC {
+        // Older blob: the three new bytes were padding.
+        s.magic = MAGIC;
+        s.tree = 0;
+        s.lower = 0;
+        s.flags = F_HIGHLIGHT;
     }
     s
 }
